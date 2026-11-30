@@ -48,6 +48,50 @@ from gnm.utils import binary_checks, weighted_checks
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
+Backend = Literal["torch", "flash", "auto"]
+
+
+def _flash_indices(
+    run_configs: List[RunConfig],
+    backend: str,
+    device: Optional[Union[torch.device, str]],
+) -> List[int]:
+    r"""Indices of the run configurations to simulate with the flash backend.
+
+    - "torch": none (the default; the reference implementation).
+    - "flash": all of them; raises if a configuration or the device is unsupported.
+    - "auto": those the flash backend supports, if it can run on `device`; the others use
+      the torch implementation.
+    """
+    if backend == "torch":
+        return []
+    if backend not in ("flash", "auto"):
+        raise ValueError(f"backend must be 'torch', 'flash' or 'auto', got {backend!r}")
+
+    from gnm.fast import flash_available, flash_unsupported_reason
+
+    if not flash_available(device):
+        if backend == "flash":
+            raise RuntimeError(
+                f"backend='flash' needs Triton and a CUDA device (got {device})."
+            )
+        return []
+    reasons = [flash_unsupported_reason(rc) for rc in run_configs]
+    if backend == "flash":
+        for k, reason in enumerate(reasons):
+            if reason is not None:
+                raise ValueError(
+                    f"Run configuration {k} is not supported by backend='flash': {reason}. "
+                    f"Use backend='auto' to run such configurations with the torch backend."
+                )
+    fallback = [r for r in reasons if r is not None]
+    if fallback:
+        print(
+            f"backend='auto': {len(fallback)} of {len(run_configs)} configuration(s) use the "
+            f"torch backend (e.g. unsupported {fallback[0]})."
+        )
+    return [k for k, r in enumerate(reasons) if r is None]
+
 
 @jaxtyped(typechecker=typechecked)
 def perform_run(
@@ -72,6 +116,7 @@ def perform_run(
     save_model: bool = True,
     save_run_history: bool = True,
     device: Optional[Union[torch.device, str]] = None,
+    backend: Backend = "torch",
 ) -> Experiment:
     r"""Perform a single run of the generative network model.
 
@@ -102,6 +147,12 @@ def perform_run(
             Set this argument to False to save on memory. Defaults to True.
         device:
             Device to run the model on. If unspecified, uses CUDA if available, else CPU.
+        backend:
+            "torch" (default): [`GenerativeNetworkModel`][gnm.GenerativeNetworkModel].
+            "flash": the fused GPU kernel in [`gnm.fast`][gnm.fast] (binary matching-index
+            models with power-law terms; raises otherwise). "auto": flash if supported,
+            else torch. See [`run_flash`][gnm.fast.run_flash] for how flash results differ
+            (no adjacency snapshots).
 
     Returns:
         An Experiment object containing the run configuration, evaluation results,
@@ -145,6 +196,19 @@ def perform_run(
         - [`fitting.perform_sweep`][gnm.fitting.perform_sweep]: Function for running multiple parameter combinations
         - [`GenerativeNetworkModel`][gnm.GenerativeNetworkModel]: The network model being executed
     """
+
+    if _flash_indices([run_config], backend, device):
+        from gnm.fast import run_flash
+
+        experiments, _ = run_flash(
+            [run_config],
+            binary_evaluations=binary_evaluations,
+            real_binary_matrices=real_binary_matrices,
+            save_model=save_model,
+            save_run_history=save_run_history,
+            device=device,
+        )
+        return experiments[0]
 
     model = GenerativeNetworkModel(
         binary_parameters=run_config.binary_parameters,
@@ -220,6 +284,7 @@ def perform_sweep(
     method: Literal["bayesian", "grid"] = "grid",
     num_bayesian_runs: Optional[int] = 30,
     metric_to_optimise: Optional[Union[str, EvaluationCriterion]] = None,
+    backend: Backend = "torch",
 ) -> List[Experiment]:
     r"""Perform a parameter sweep over multiple model configurations.
 
@@ -279,6 +344,15 @@ def perform_sweep(
             This is only used if method is 'bayesian'.
             If unspecified, the first binary evaluation will be used if available,
             otherwise the first weighted evaluation will be used.
+        backend:
+            "torch" (default): run each configuration with
+            [`GenerativeNetworkModel`][gnm.GenerativeNetworkModel].
+            "flash": run all configurations with the fused GPU kernel in
+            [`gnm.fast`][gnm.fast], many per launch (binary matching-index models with
+            power-law terms; raises otherwise). "auto": flash for the configurations it
+            supports, torch for the rest. Grid sweeps only. See
+            [`run_flash`][gnm.fast.run_flash] for how flash results differ (no adjacency
+            snapshots).
 
     Returns:
         A list of Experiment objects, one for each parameter combination in the sweep.
@@ -333,14 +407,42 @@ def perform_sweep(
     print(f"Using device: {device} for GNM simulations")
 
     def perform_grid_sweep():
-        run_results = []
-        run_times = []
-        for run_config in tqdm(
-            sweep_config,
+        run_configs = list(sweep_config)
+        run_results = [None] * len(run_configs)
+        run_times = [0.0] * len(run_configs)
+
+        flash = _flash_indices(run_configs, backend, device)
+        if flash:
+            from gnm.fast import run_flash
+
+            flash_results, flash_times = run_flash(
+                [run_configs[k] for k in flash],
+                binary_evaluations=binary_evaluations,
+                real_binary_matrices=real_binary_matrices,
+                save_model=save_model,
+                save_run_history=save_run_history,
+                device=device,
+                verbose=verbose,
+            )
+            for k, experiment, run_time in zip(flash, flash_results, flash_times):
+                run_results[k] = experiment
+                run_times[k] = run_time
+                if wandb_logging:
+                    exp = ExperimentEvaluation(save=False)
+                    experiment_data_config = exp._save_experiment(experiment)
+                    wandb.init(project=project_name, config=experiment_data_config)
+                    wandb.log(experiment_data_config)
+                    wandb.finish()
+
+        flash_set = set(flash)
+        torch_indices = [k for k in range(len(run_configs)) if k not in flash_set]
+        for k in tqdm(
+            torch_indices,
             desc="Configuration Iterations",
-            total=config_count,
+            total=len(torch_indices),
             disable=not verbose,
         ):
+            run_config = run_configs[k]
             start_time = time.perf_counter()
             experiment = perform_run(
                 run_config=run_config,
@@ -355,9 +457,9 @@ def perform_sweep(
 
             end_time = time.perf_counter()
             run_time = end_time - start_time
-            run_times.append(run_time)
+            run_times[k] = run_time
 
-            run_results.append(experiment)
+            run_results[k] = experiment
 
             if wandb_logging:
                 exp = ExperimentEvaluation(save=False)
@@ -452,6 +554,10 @@ def perform_sweep(
         project_name = input("Enter wandb project name: ")
 
     if method == "bayesian":
+        if backend == "flash":
+            raise NotImplementedError(
+                "backend='flash' supports grid sweeps only; use method='grid'."
+            )
         if metric_to_optimise is None:
             if len(binary_evaluations) != 0:
                 metric_to_optimise = binary_evaluations[0]
@@ -486,7 +592,6 @@ def perform_sweep(
         run_times = perform_bayesian_sweep(binary_sweep_configuration)
 
     else:
-        config_count = len(list(sweep_config))
         run_results, run_times = perform_grid_sweep()
 
     if verbose:
