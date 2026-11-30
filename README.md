@@ -37,6 +37,22 @@ function details.
 
 See the [examples overview](docs/examples/index.md) for run instructions.
 
+### Fast binary sweeps on a GPU
+
+For binary models with the matching index and power-law terms, `backend="flash"` runs a
+sweep with a fused GPU kernel that does O(n) work per step instead of O(n³):
+
+```python
+experiments = perform_sweep(sweep_config, binary_evaluations=..., real_binary_matrices=...,
+                            backend="flash")  # "auto": flash where supported, torch elsewhere
+```
+
+It samples from the same distribution as `GenerativeNetworkModel` and returns the same
+experiments, without per-step adjacency snapshots. On an H100 it runs ~1,850 simulations
+per second at n = 1000 (the default backend: ~0.1). See the
+[flash backend guide](docs/user-guide/flash-backend.md) for what it supports and how to
+check it.
+
 ### Package behaviour
 
 The package validates matrix values, shapes, and types before it runs a model.

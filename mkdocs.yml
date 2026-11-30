@@ -45,6 +45,7 @@ nav:
   - User Guide: 
     - Overview: user-guide/index.md
     - Design Philosophy: user-guide/design-philosophy.md
+    - Flash Backend (GPU): user-guide/flash-backend.md
   - Understanding Generative Network Models: 
     - Overview: understanding-gnms/index.md
     - Glossary: understanding-gnms/glossary.md
@@ -71,5 +72,6 @@ nav:
     - weight_criteria: api-reference/weight-criteria.md
     - evaluation: api-reference/evaluation.md
     - fitting: api-reference/fitting.md
+    - fast: api-reference/fast.md
     - defaults: api-reference/defaults.md
     - utils: api-reference/utils.md
