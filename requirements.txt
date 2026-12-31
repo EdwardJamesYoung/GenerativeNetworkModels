@@ -32,7 +32,6 @@ numpy==1.26.4
 packaging==25.0
 pandas==2.3.3
 parso==0.8.5
-pathtools==0.1.2
 pexpect==4.9.0
 platformdirs==4.4.0
 prompt-toolkit==3.0.52
@@ -61,7 +60,7 @@ typeguard==2.13.3
 typing-extensions==4.12.2
 tzdata==2025.3
 urllib3==2.3.0
-wandb==0.15.12
+wandb==0.16.6
 wcwidth==0.2.14
 wheel==0.44.0
 zipp==3.21.0

@@ -24,7 +24,7 @@ dependencies = [
     "tqdm==4.66.5",
     "typeguard==2.13.3",
     "typing-extensions==4.12.2",
-    "wandb==0.15.12",
+    "wandb==0.16.6",
     "numpy==1.26.4",
     "pandas==2.3.3",
     "torch==2.8.0",
