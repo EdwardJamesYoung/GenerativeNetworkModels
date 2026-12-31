@@ -239,7 +239,9 @@ class ExperimentEvaluation:
         if experiment_dataclass.run_config.weighted_parameters is not None:
             all_config.update(asdict(experiment_dataclass.run_config.weighted_parameters))
 
-            weighted_evals = experiment_dataclass.evaluation_results.weighted_evaluations
+        # Weighted evaluations are empty when no real weighted matrices were given
+        weighted_evals = experiment_dataclass.evaluation_results.weighted_evaluations
+        if experiment_dataclass.run_config.weighted_parameters is not None and weighted_evals:
             weighted_experiment_key = list(weighted_evals.keys())[0]
             weighted_evals = weighted_evals[weighted_experiment_key]
             if len(weighted_evals) > 1:
